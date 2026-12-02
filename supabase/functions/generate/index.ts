@@ -2,8 +2,11 @@ import { corsHeaders, handleOptions } from '../_shared/cors.ts'
 import { verifyAuthToken } from '../_shared/jwt.ts'
 import { readAuthCookie } from '../_shared/cookie.ts'
 import { ADOBE_CATEGORIES, SHUTTERSTOCK_CATEGORIES } from '../_shared/categories.ts'
+import { checkRateLimit } from '../_shared/rateLimit.ts'
 
 const GEMINI_MODEL = 'gemini-3.8-flash'
+const DAILY_GENERATIONS_PER_USER = 50
+const DAILY_WINDOW_SECONDS = 24 * 60 * 60
 
 function categoryNamesFor(platform: string): string[] {
   return platform === 'adobe' ? ADOBE_CATEGORIES.map((c) => c.name) : SHUTTERSTOCK_CATEGORIES
@@ -103,10 +106,18 @@ Deno.serve(async (req) => {
   if (!token) {
     return new Response(JSON.stringify({ error: 'Not authenticated' }), { status: 401, headers })
   }
+  let userId: string
   try {
-    await verifyAuthToken(token)
+    ;({ sub: userId } = await verifyAuthToken(token))
   } catch {
     return new Response(JSON.stringify({ error: 'Not authenticated' }), { status: 401, headers })
+  }
+
+  // Per-user cap: 50 generations per rolling 24h window, regardless of how
+  // many users are registered — see claude/spec/dashboard-logic.md.
+  const withinLimit = await checkRateLimit('generate:user', userId, DAILY_GENERATIONS_PER_USER, DAILY_WINDOW_SECONDS)
+  if (!withinLimit) {
+    return new Response(JSON.stringify({ error: 'Daily limit reached' }), { status: 429, headers })
   }
 
   const apiKey = Deno.env.get('GEMINI_API_KEY')
